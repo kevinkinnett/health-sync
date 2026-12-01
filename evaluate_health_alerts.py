@@ -33,11 +33,17 @@ import urllib.parse
 
 import requests
 
+import psycopg  # noqa: F401 -- u/kevin/notify needs it; importing it here keeps it in this script's lock
+import wmill  # noqa: F401 -- same (2026-11-15: a lock without these made every send() fail since 11-08)
+
 try:
     from u.kevin.notify import send  # shared Windmill helper on claw (not in this repo)
-except ImportError:  # outside Windmill, e.g. unit tests (they patch `send`)
+except ImportError as _notify_err:  # outside Windmill, e.g. unit tests (they patch `send`)
     def send(*_args, **_kwargs):
-        raise RuntimeError("u/kevin/notify is only available inside Windmill on claw")
+        raise RuntimeError(f"u/kevin/notify could not be imported: {_notify_err!r}")
+
+
+WATCHTOWER_KINDS = {"ingest_stale", "ingest_recovered"}
 
 
 def main(
@@ -70,6 +76,11 @@ def main(
     failed = 0
     skipped = 0
     for alert in created:
+        # 2026-11-29 (Kevin): ingestion stale/recovered is an ops signal, not a health one. Watchtower owns it now
+        # (probe:google-health-ingest + windmill:claw/ingest_google_health). The alerts still show in the dashboard.
+        if alert.get("kind") in WATCHTOWER_KINDS:
+            skipped += 1
+            continue
         if not push_enabled or alert.get("severity") not in severities:
             skipped += 1
             continue
