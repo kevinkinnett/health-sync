@@ -125,6 +125,54 @@ class GoogleHealthCaptureTests(unittest.TestCase):
         self.assertEqual(windows[-1], (date(2026, 1, 1), date(2026, 2, 17)))
         self.assertTrue(all((end - start).days <= 90 for start, end in windows))
 
+    def test_routine_range_is_queried_one_civil_day_per_request(self):
+        class Api:
+            calls = []
+
+            def fetch_page(self, data_type, token=None, point_filter=None):
+                self.calls.append(point_filter)
+                return Page([], None)
+
+        class Store:
+            @staticmethod
+            def upsert_page(_data_type, points, _seen_keys=None):
+                return len(points)
+
+            @staticmethod
+            def delete_missing(*_args):
+                return 0
+
+        api = Api()
+        result = capture_types(api, Store(), ["steps"], max_pages=5,
+                               start_date=date(2026, 11, 28), end_date=date(2026, 12, 2))
+        self.assertEqual(result["steps"]["windows"], 4)
+        self.assertEqual(len(api.calls), 4)
+        self.assertIn('"2026-12-01"', api.calls[0])
+
+    def test_a_response_at_googles_result_cap_is_truncated_not_reconciled(self):
+        from google_health_capture import GOOGLE_RESULT_CAP
+
+        class Api:
+            def fetch_page(self, data_type, token=None, point_filter=None):
+                return Page([{"i": i} for i in range(GOOGLE_RESULT_CAP)], None)
+
+        class Store:
+            deletes = []
+
+            @staticmethod
+            def upsert_page(_data_type, points, _seen_keys=None):
+                return len(points)
+
+            def delete_missing(self, *args):
+                self.deletes.append(args)
+                return 0
+
+        store = Store()
+        result = capture_types(Api(), store, ["steps"], max_pages=5,
+                               start_date=date(2026, 11, 30), end_date=date(2026, 12, 1))
+        self.assertTrue(result["steps"]["truncated"])
+        self.assertEqual(store.deletes, [])
+
     def test_page_budget_applies_to_each_bounded_window(self):
         class Api:
             calls = []

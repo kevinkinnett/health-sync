@@ -76,6 +76,16 @@ RECONCILABLE_DATE_BASES = (
 DELETE_GUARD_MIN_ROWS = 10
 PRUNE_GRACE = "24 hours"
 
+# Google's dataPoints.list stops at about this many points per filtered query
+# and returns NO next-page token, newest first (seen 2026-12-01: exactly 3000
+# steps points for a 4-day window that held ~3,500, dropping the oldest day).
+# A window that returns this many points is treated as truncated.
+GOOGLE_RESULT_CAP = 3000
+# Routine and repair-sized ranges are queried one civil day per request, so a
+# single response stays far below GOOGLE_RESULT_CAP (a day of minute-level
+# steps is ~1,000 points). Longer historical backfills keep 90-day windows.
+DAILY_WINDOW_MAX_RANGE_DAYS = 45
+
 
 @dataclass(frozen=True)
 class Page:
@@ -248,7 +258,15 @@ def capture_types(
         raise ValueError("max_pages must be positive")
     bounded = start_date is not None and end_date is not None
     windows = (
-        _bounded_windows(start_date, end_date) if bounded else [(None, None)]
+        _bounded_windows(
+            start_date,
+            end_date,
+            max_days=1
+            if (end_date - start_date).days <= DAILY_WINDOW_MAX_RANGE_DAYS
+            else 90,
+        )
+        if bounded
+        else [(None, None)]
     )
     results = {}
     for data_type in data_types:
@@ -264,6 +282,7 @@ def capture_types(
             seen_keys = set() if bounded else None
             page_token = None
             window_pages = 0
+            window_points = 0
             point_filter = (
                 filter_expression(data_type, window_start, window_end)
                 if window_start is not None and window_end is not None
@@ -275,6 +294,7 @@ def capture_types(
                 except CaptureError as exc:
                     error = str(exc)
                     break
+                window_points += len(page.points)
                 try:
                     count += store.upsert_page(data_type, page.points, seen_keys)
                 except TemporalResolutionError as exc:
@@ -291,9 +311,10 @@ def capture_types(
                 "start": window_start.isoformat() if window_start else None,
                 "end_exclusive": window_end.isoformat() if window_end else None,
             }
-            if page_token:
-                # Page cap hit: older points in this window were never seen,
-                # so their absence proves nothing. No reconciliation.
+            if page_token or window_points >= GOOGLE_RESULT_CAP:
+                # Page cap hit, or Google's silent result cap: older points in
+                # this window were never seen, so their absence proves
+                # nothing. No reconciliation.
                 truncated_windows.append(window)
             elif seen_keys is not None:
                 removed = store.delete_missing(

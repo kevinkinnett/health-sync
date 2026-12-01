@@ -230,8 +230,12 @@ class CaptureDeletionReconciliationTests(unittest.TestCase):
             start_date=date(2026, 10, 13), end_date=date(2026, 10, 17),
         )
 
+        # Routine ranges are queried one civil day per request, newest first.
         self.assertEqual(result["steps"]["delete_guarded_windows"], [
-            {"start": "2026-10-13", "end_exclusive": "2026-10-17"},
+            {"start": "2026-10-16", "end_exclusive": "2026-10-17"},
+            {"start": "2026-10-15", "end_exclusive": "2026-10-16"},
+            {"start": "2026-10-14", "end_exclusive": "2026-10-15"},
+            {"start": "2026-10-13", "end_exclusive": "2026-10-14"},
         ])
         self.assertEqual(ingest_google_health.count_errors(result, {}), 1)
 
