@@ -265,7 +265,10 @@ class CaptureDeletionReconciliationTests(unittest.TestCase):
         self.assertTrue(sql.startswith("DELETE FROM universe.google_health_data_point"))
         self.assertIn("point_date >= %s AND point_date < %s", sql)
         self.assertIn("NOT (point_key = ANY(%s))", sql)
-        data_type, start, end, bases, keys = params
+        # Google's list returns different sets per call: prune only rows no run has seen for PRUNE_GRACE.
+        self.assertIn("AND fetched_at < NOW() - %s::interval", sql)
+        data_type, start, end, bases, keys, grace = params
+        self.assertEqual(grace, google_health_capture.PRUNE_GRACE)
         self.assertEqual((data_type, start, end, keys),
                          ("nutrition-log", date(2026, 10, 13), date(2026, 10, 17), ["kept"]))
         # Fallback-dated rows may disagree with Google's civil filter by a day.

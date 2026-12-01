@@ -44,7 +44,17 @@ class CaptureError(RuntimeError):
 #        field the window filter compares (see filter_expression). Rows dated
 #        by a UTC-offset/timezone fallback might disagree with Google's filter
 #        by a day, so they are never pruned on absence;
-#     4. its point_key was not returned by any page of that window.
+#     4. its point_key was not returned by any page of that window;
+#     5. it has not been returned by ANY run for PRUNE_GRACE (fetched_at is
+#        refreshed on every upsert, so it is "last seen").
+#
+# Why 5 (2026-12-01, Kevin + Claude): dataPoints.list returns stored records
+# "without deduplication", and consecutive calls for the same window return
+# different sets. Idle FITBIT minutes (0 mm distance, 0 steps) vanish from one
+# call and come back, same keys, a few hours later (distance for one window
+# flipped between ~800 and ~2,500 points; every run deleted and re-added
+# hundreds of rows). Absence from a single response is therefore not evidence
+# that Google deleted a record; absence for a whole day of 4-hourly runs is.
 #
 # Anything outside the windows that were actually covered is left alone, so a
 # short routine capture (days_back=3) can never touch older history.
@@ -64,6 +74,7 @@ RECONCILABLE_DATE_BASES = (
     "google_civil_end",
 )
 DELETE_GUARD_MIN_ROWS = 10
+PRUNE_GRACE = "24 hours"
 
 
 @dataclass(frozen=True)
@@ -174,10 +185,11 @@ class RawPointStore:
         where = """
             WHERE data_type = %s AND point_date >= %s AND point_date < %s
               AND date_basis = ANY(%s) AND NOT (point_key = ANY(%s))
+              AND fetched_at < NOW() - %s::interval
         """
         params = (
             data_type, window_start, window_end,
-            list(RECONCILABLE_DATE_BASES), list(seen_keys),
+            list(RECONCILABLE_DATE_BASES), list(seen_keys), PRUNE_GRACE,
         )
         cur.execute(
             "SELECT COUNT(*) FROM universe.google_health_data_point" + where,
